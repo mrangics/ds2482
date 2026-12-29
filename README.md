@@ -1,136 +1,84 @@
 # DS2482 1-Wire Master for ESPHome
 
-This is a custom ESPHome component for the **Maxim DS2482-100/800** I2C-to-1-Wire Bridge Controller. It allows you to offload the timing-critical 1-Wire protocol to a dedicated chip, which is far more reliable than bit-banging GPIOs on the ESP32/ESP8266, especially for long cable runs.
+Custom ESPHome external component for the **Maxim DS2482-100** (I2C to 1-Wire bridge), focused on
+parasitically powered DS18B20 temperature sensors.
 
 ## Features
-* **Offloaded Timing:** No interrupts blocked on the ESP32; perfect for complex projects.
-* **Active Pullup (SPU):** Automatically enables Strong Pullup during temperature conversion (crucial for parasitic sensors or long cables).
-* **Bus Scanning:** Built-in scanning tool to discover connected sensors.
-* **Robust Error Handling:** Resets the 1-Wire bus automatically if communication fails.
 
----
+- **Broadcast conversion**: one `Skip ROM (0xCC)` + `Convert T (0x44)` converts every DS18B20 on the bus at once.
+- **Strong pull-up (SPU)**: the DS2482 `SPU` bit is set right before `Convert T`, so `PCTLZ` stays low (external
+  p-channel MOSFET on, e.g. Q2 on the EasyKit P4 board) for the whole 750 ms conversion. This keeps
+  parasite-powered sensors from browning out and reading the 85 C power-on value.
+- **Non-blocking**: the 750 ms wait uses an ESPHome timeout; the main loop is not blocked.
+- **Robust reads**: 9-byte scratch pad read, CRC8 check, 85 C power-on-reset value filtered out, range check.
+- **Bus scan button**: press it to enumerate ROM codes and log ready-to-paste YAML sensor entries.
+- No manual SPU control needed; the hub turns it on/off for every conversion.
 
-## 1. Installation Structure
+## Installation
 
-Create a folder named `ds2482` inside your project's `components` directory (or `my_components` depending on your config). The structure **must** look like this to ensure the Python loader works correctly:
-
-```text
-config/
-  ├── esphome/
-  │   ├── mate.yaml              <-- Your main firmware file
-  │   └── components/            <-- Create this if missing
-  │       └── ds2482/            <-- The component folder
-  │           ├── __init__.py    <-- Hub registration
-  │           ├── sensor.py      <-- Sensor platform registration
-  │           ├── button.py      <-- Button platform registration
-  │           ├── output.py      <-- Output platform registration
-  │           ├── ds2482.h       <-- C++ Header
-  │           └── ds2482.cpp     <-- C++ Implementation
+```yaml
+external_components:
+  - source: github://mrangics/ds2482
+    components: [ds2482]
 ```
 
-## 2. Configuration
-### Main Hub (ds2492)
-This sets up the I2C connection to the chip.
+(or copy `components/ds2482/` into your ESPHome config directory).
+
+## Configuration
 
 ```yaml
 ds2482:
-  id: my_hub_id
-  address: 0x18 # Default I2C address (0x18, 0x19, etc.)
-  update_interval: 60s # How often to read all sensors (Default: 60s)
-```
+  id: ds248x_1
+  i2c_id: bus_a
+  address: 0x18          # DS2482-100 default
+  update_interval: 15s   # converts all sensors once per interval (default 60s)
 
-### Sensor (sensor)
-Defines the specific DS18B20 (or compatible) sensors you want to read.
-```yaml
-sensor:
-  platform: ds2482
-  name: "Living Room Temperature"
-  address: 0x28AA1234560000FF # 64-bit ROM Code (See "Finding Addresses" below)
-```
-
-### Scan Button (button)
-Adds a button to Home Assistant that, when pressed, scans the bus and prints connected devices to the ESPHome logs.
-```yaml
-button:
-  platform: ds2482 name: "Scan 1-Wire Bus"
-```
-
-### Strong Pullup Control (output) - Optional
-Allows you to manually toggle the "Strong Pullup" (SPU) mode for testing. Note: The component automatically manages SPU during reads, so this is rarely needed for normal operation.
-```yaml
-output:
-  platform: ds2482 id:
-  spu_control
-```
-
-## 3. Full Example YAML
-```yaml
-esphome:
-  name: "onewire-gateway"
-
-esp32:
-  board: esp32dev
-
-# Define I2C Bus
-i2c:
-  sda: 21
-  scl: 22
-  scan: true
-  id: bus_a
-
-# Load the DS2482 Component
-ds2482:
- id: ow_hub
- i2c_id: bus_a
- address: 0x18
- update_interval: 30s
-
-# Sensors (Add these after finding addresses)
 sensor:
   - platform: ds2482
-    name: "Boiler Return Temp"
-    address: 0xB9C736C21E64FF28
-    - platform: ds2482
-    name: "Boiler Out Temp"
-    address: 0x426309C21E64FF28
+    ds2482_id: ds248x_1
+    name: "1-Wire Temperature 1"
+    address: 0xdb0625424b5c7028
+  - platform: ds2482
+    ds2482_id: ds248x_1
+    name: "1-Wire Temperature 2"
+    address: 0x9b0625431eecd828
 
-# Scan 1-Wire bus for sensors button
 button:
   - platform: ds2482
+    ds2482_id: ds248x_1
     name: "Scan 1-Wire Bus"
 ```
 
-## 4. How to Find Sensor Addresses
-### If you do not know the 64-bit address of your sensors:
+### Finding sensor addresses
 
-* Flash the ESP with just the Hub and Button configured (remove the sensor: entries temporarily if they are wrong).
-* Open the ESPHome Logs (Wireless or USB).
-* Press the "Scan 1-Wire Bus" button in Home Assistant.
-* Look for output like this in the logs:
+Flash a config with just the `ds2482:` hub and the scan `button:`, open the logs, press the button. The log lists
+every device found, for example:
 
-```log
-[I][ds2482:201]: --- Scanning 1-Wire Bus --- 
-[I][ds2482:215]: Found Device: 0x28AA1234560000FF 
-[I][ds2482:216]: - platform: ds2482 
-[I][ds2482:217]:   address: 0x28AA1234560000FF 
-[I][ds2482:218]:   name: "Sensor 00FF"
+```text
+[I][ds2482]: Found device: 0xDB0625424B5C7028
+[I][ds2482]:   - platform: ds2482
+[I][ds2482]:     address: 0xDB0625424B5C7028
+[I][ds2482]:     name: "Sensor 7028"
 ```
 
-Copy the address value and paste it into your YAML configuration.
+Adding or removing a sensor only needs its YAML entry plus an OTA update; runtime creation of Home Assistant
+entities is not possible in ESPHome.
 
-## 5. Troubleshooting
-### Logs say "No Sensors Enabled":
+## Hardware notes
 
-You forgot to add the sensor: section to your YAML, or you commented it out. The firmware optimizes out the reading logic if no sensors are defined.
+- 1-Wire terminal: pin 1 = DQ, pin 2 = GND. The board has a 4.7k pull-up on DQ; the strong pull-up is driven by the
+  DS2482 `PCTLZ` pin through a p-channel MOSFET.
+- Parasite-powered sensors (VDD tied to GND) work with the strong pull-up. 3-wire powered sensors work as well.
+- The DS2482 strong pull-up is shared by the whole bus. The broadcast conversion avoids overlapping conversions, and
+  no other 1-Wire device should be polled on the same bus during the 750 ms conversion.
 
-### Value is "Unknown":
+## Changelog
 
-The sensor might be disconnected.
+- 2026-12-29: restructured as a standard external component (`components/ds2482/`), broadcast conversion with SPU
+  strong pull-up, non-blocking read phase, CRC8 + 85 C filtering, scan button, removed the manual SPU output platform.
+- 2025-12-19: initial version (hub + sensor + button + output platform).
 
-The sensor might be returning 85.0°C (Power-on reset value), which the component filters out as invalid to prevent data spikes. This usually indicates a wiring issue or insufficient power (parasitic mode failing).
+## See also
 
-### I2C Errors / NACK:
-
-Check that your DS2482 SDA/SCL lines are connected to the ESP32 pins defined in the i2c: section.
-
-Ensure you have physical 4.7kΩ pullup resistors on the SDA and SCL lines (the DS2482 does not provide these for the I2C side).
+- ESPHome upstream PR for the same feature in the built-in `ds248x` / `dallas_temp` components:
+  https://github.com/esphome/esphome/pull/24954
